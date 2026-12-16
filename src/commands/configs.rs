@@ -7,65 +7,107 @@ use std::process::ExitCode;
 
 pub async fn execute(client: &mut PCWClient, action: cli::ConfigsCommands) -> ExitCode {
     match action {
+        cli::ConfigsCommands::Users { action } => {
+            return crate::users::execute(client, action).await;
+        }
         cli::ConfigsCommands::List => match client.configs.list().await {
             Ok(configs) => print_configs(&configs),
             Err(error) => {
-                eprintln!(
-                    "{}: {}",
-                    messages::LIST_CONFIGS_ERROR,
-                    messages::format_status(&error)
-                );
+                eprintln!("Error listing configs: {}", messages::format_status(&error));
                 return ExitCode::FAILURE;
             }
         },
         cli::ConfigsCommands::Get { config_id } => match client.configs.get(config_id).await {
             Ok(config) => println!("{config}"),
             Err(error) => {
-                eprintln!(
-                    "{}: {}",
-                    messages::GET_CONFIG_ERROR,
-                    messages::format_status(&error)
-                );
+                eprintln!("Error getting config: {}", messages::format_status(&error));
                 return ExitCode::FAILURE;
             }
         },
-        cli::ConfigsCommands::ExportLinks { config_id, core } => {
-            let Some(core) = proxy_links_exporter::Core::parse(&core) else {
-                eprintln!("{}: {core}", messages::EXPORT_LINKS_CORE_ERROR);
+        cli::ConfigsCommands::ExportLinks {
+            config_id,
+            host,
+            user,
+        } => {
+            let config_entry = match client.configs.list().await {
+                Ok(configs) => configs
+                    .into_iter()
+                    .find(|config| config.config_id == config_id),
+                Err(error) => {
+                    eprintln!("Error exporting links: {}", messages::format_status(&error));
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(config_entry) = config_entry else {
+                eprintln!("Error exporting links: Config not found: {config_id}");
                 return ExitCode::FAILURE;
             };
-            let config = match client.configs.get(config_id).await {
+            let Some(core) = proxy_links_converter::Core::by_name(&config_entry.core_tag) else {
+                eprintln!("{}: {}", "Unsupported core", config_entry.core_tag);
+                return ExitCode::FAILURE;
+            };
+            let host = host.or_else(|| crate::config::get_or_panic().overrides.host.clone());
+            let config = match client.configs.get(config_id.clone()).await {
                 Ok(config) => config,
                 Err(error) => {
-                    eprintln!(
-                        "{}: {}",
-                        messages::EXPORT_LINKS_ERROR,
-                        messages::format_status(&error)
-                    );
+                    eprintln!("Error exporting links: {}", messages::format_status(&error));
                     return ExitCode::FAILURE;
                 }
             };
-            let result = match core.export(&config) {
+            let exported = match user {
+                Some(user_name) => {
+                    let database_path = match crate::users::users_db_path(
+                        &crate::config::get_or_panic().server.uds_path,
+                    ) {
+                        Ok(path) => path,
+                        Err(error) => {
+                            eprintln!("Error exporting links: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    crate::users::export_user_links(
+                        &config,
+                        &database_path,
+                        &config_id,
+                        &user_name,
+                        core,
+                        host.as_deref(),
+                    )
+                }
+                None => core
+                    .export(&config, host.as_deref())
+                    .map_err(|error| crate::users::UserError::LinkConversion(error.to_string())),
+            };
+            let result = match exported {
                 Ok(result) => result,
                 Err(error) => {
-                    eprintln!("{}: {error}", messages::EXPORT_LINKS_ERROR);
+                    eprintln!("Error exporting links: {error}");
                     return ExitCode::FAILURE;
                 }
             };
-            for warning in result.warnings {
-                eprintln!("Warning: {warning}");
-            }
-            for (direction, links) in [("Inbounds", result.inbounds), ("Outbounds", result.outbounds)]
-            {
-                if links.is_empty() {
+            for (direction, items) in [
+                ("Inbounds", result.inbounds),
+                ("Outbounds", result.outbounds),
+            ] {
+                if items.is_empty() {
                     continue;
                 }
                 println!("{direction}:");
-                for link in links {
-                    if let Some(tag) = link.tag {
-                        print!("{tag}: ");
+                for item in items {
+                    match item {
+                        proxy_links_converter::ResultItem::Warning { tag, message } => eprintln!(
+                            "Warning{}: {message}",
+                            tag.as_deref()
+                                .map(|t| format!(" ({t})"))
+                                .unwrap_or_else(|| "".into())
+                        ),
+                        proxy_links_converter::ResultItem::Link { tag, uri } => {
+                            if let Some(tag) = tag {
+                                print!("{tag}: ");
+                            }
+                            println!("{uri}");
+                        }
                     }
-                    println!("{}", link.uri);
                 }
             }
         }
@@ -86,32 +128,64 @@ pub async fn execute(client: &mut PCWClient, action: cli::ConfigsCommands) -> Ex
                 }
             };
 
+            let configs = match client.configs.list().await {
+                Ok(configs) => configs,
+                Err(error) => {
+                    eprintln!("Error listing backend configs: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let actual_core_tag = match core_tag.clone() {
+                Some(core_tag) => core_tag,
+                None => match configs
+                    .into_iter()
+                    .find(|config| config.config_id == config_id)
+                {
+                    Some(config) => config.core_tag,
+                    None => {
+                        eprintln!("Config not found: {config_id}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+            };
+
+            let config_content = match config_content {
+                Some(config_text) => Some(
+                    match crate::users::apply_saved_preferences(
+                        &config_id,
+                        config_text,
+                        &actual_core_tag,
+                    )
+                    .await
+                    {
+                        Ok(config) => config,
+                        Err(error) => {
+                            eprintln!("Error applying saved user preferences: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                ),
+                None => None,
+            };
+
             if let Err(error) = client
                 .configs
                 .edit(config_id, config_content, core_tag, auto_restart)
                 .await
             {
-                eprintln!(
-                    "{}: {}",
-                    messages::EDIT_CONFIG_ERROR,
-                    messages::format_status(&error)
-                );
+                eprintln!("Error editing config: {}", messages::format_status(&error));
                 return ExitCode::FAILURE;
             }
 
-            println!("{}", messages::CONFIG_EDITED);
+            println!("Config updated.");
         }
         cli::ConfigsCommands::Delete { config_id } => {
             if let Err(error) = client.configs.delete(config_id).await {
-                eprintln!(
-                    "{}: {}",
-                    messages::DELETE_CONFIG_ERROR,
-                    messages::format_status(&error)
-                );
+                eprintln!("Error deleting config: {}", messages::format_status(&error));
                 return ExitCode::FAILURE;
             }
 
-            println!("{}", messages::CONFIG_DELETED);
+            println!("Config deleted.");
         }
     }
 
@@ -120,40 +194,44 @@ pub async fn execute(client: &mut PCWClient, action: cli::ConfigsCommands) -> Ex
 
 fn print_configs(configs: &[client::proto::Config]) {
     if configs.is_empty() {
-        println!("{}", messages::NO_CONFIGS);
+        println!("No configurations found.");
         return;
     }
 
+    let id_header = "CONFIG ID";
+    let core_header = "CORE";
+    let auto_restart_header = "AUTO_RESTART";
+    let state_header = "STATE";
     let id_width = configs
         .iter()
         .map(|config| config.config_id.len())
         .max()
         .unwrap_or(0)
-        .max(messages::CONFIG_LIST_ID_HEADER.len());
+        .max(id_header.len());
     let core_width = configs
         .iter()
         .map(|config| config.core_tag.len())
         .max()
         .unwrap_or(0)
-        .max(messages::CONFIG_LIST_CORE_HEADER.len());
-    let auto_restart_width = messages::CONFIG_LIST_AUTO_RESTART_HEADER.len();
+        .max(core_header.len());
+    let auto_restart_width = auto_restart_header.len();
 
     println!(
         "{:<id_width$}  {:<core_width$}  {:<auto_restart_width$}  {}",
-        messages::CONFIG_LIST_ID_HEADER,
-        messages::CONFIG_LIST_CORE_HEADER,
-        messages::CONFIG_LIST_AUTO_RESTART_HEADER,
-        messages::CONFIG_LIST_STATE_HEADER,
+        id_header,
+        core_header,
+        auto_restart_header,
+        state_header,
         id_width = id_width,
         core_width = core_width,
         auto_restart_width = auto_restart_width
     );
     println!(
         "{:<id_width$}  {:<core_width$}  {:<auto_restart_width$}  {}",
-        messages::CONFIG_LIST_SEPARATOR.repeat(id_width),
-        messages::CONFIG_LIST_SEPARATOR.repeat(core_width),
-        messages::CONFIG_LIST_SEPARATOR.repeat(auto_restart_width),
-        messages::CONFIG_LIST_SEPARATOR.repeat(messages::CONFIG_LIST_STATE_HEADER.len()),
+        "-".repeat(id_width),
+        "-".repeat(core_width),
+        "-".repeat(auto_restart_width),
+        "-".repeat(state_header.len()),
         id_width = id_width,
         core_width = core_width
     );
@@ -161,7 +239,7 @@ fn print_configs(configs: &[client::proto::Config]) {
     for config in configs {
         let state = client::proto::config::State::try_from(config.state)
             .map(|state| state.as_str_name())
-            .unwrap_or(messages::CONFIG_LIST_UNKNOWN_STATE);
+            .unwrap_or("UNKNOWN");
         println!(
             "{:<id_width$}  {:<core_width$}  {:<auto_restart_width$}  {state}",
             config.config_id,
@@ -177,16 +255,16 @@ fn print_configs(configs: &[client::proto::Config]) {
 fn read_config(new_config: Option<String>) -> Result<Option<String>, String> {
     match new_config {
         Some(path) if path == "-" => {
-            println!("{}", messages::READING_CONFIG_STDIN);
+            println!("Reading config from stdin...");
             let mut buffer = String::new();
             std::io::stdin()
                 .read_line(&mut buffer)
-                .map_err(|error| format!("{}: {error}", messages::READ_STDIN_ERROR))?;
+                .map_err(|error| format!("Error reading from stdin: {error}"))?;
             Ok(Some(buffer.trim().to_string()))
         }
         Some(path) => std::fs::read_to_string(path)
             .map(Some)
-            .map_err(|error| format!("{}: {error}", messages::READ_CONFIG_FILE_ERROR)),
+            .map_err(|error| format!("Error reading config file: {error}")),
         None => Ok(None),
     }
 }

@@ -6,44 +6,40 @@ pub async fn execute(client: &mut PCWClient, action: cli::ManagementCommands) ->
         cli::ManagementCommands::Start { config_id } => {
             if let Err(error) = client.management.start(config_id).await {
                 eprintln!(
-                    "{}: {}",
-                    messages::START_SERVICE_ERROR,
+                    "Error starting service: {}",
                     messages::format_status(&error)
                 );
                 return ExitCode::FAILURE;
             }
 
-            println!("{}", messages::SERVICE_STARTED);
+            println!("Service started.");
         }
         cli::ManagementCommands::Restart { config_id } => {
             if let Err(error) = client.management.restart(config_id).await {
                 eprintln!(
-                    "{}: {}",
-                    messages::RESTART_SERVICE_ERROR,
+                    "Error restarting service: {}",
                     messages::format_status(&error)
                 );
                 return ExitCode::FAILURE;
             }
 
-            println!("{}", messages::SERVICE_RESTARTED);
+            println!("Service restarted.");
         }
         cli::ManagementCommands::Stop { config_id } => {
             if let Err(error) = client.management.stop(config_id).await {
                 eprintln!(
-                    "{}: {}",
-                    messages::STOP_SERVICE_ERROR,
+                    "Error stopping service: {}",
                     messages::format_status(&error)
                 );
                 return ExitCode::FAILURE;
             }
 
-            println!("{}", messages::SERVICE_STOPPED);
+            println!("Service stopped.");
         }
         cli::ManagementCommands::Logs { config_id } => {
             if let Err(error) = client.management.print_log_stream(config_id).await {
                 eprintln!(
-                    "{}: {}",
-                    messages::RECEIVE_LOG_STREAM_ERROR,
+                    "Error receiving log stream: {}",
                     messages::format_status(&error)
                 );
                 return ExitCode::FAILURE;

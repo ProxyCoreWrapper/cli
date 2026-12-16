@@ -1,5 +1,5 @@
+use super::ConfigError;
 use crate::consts;
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::prelude::*;
@@ -13,50 +13,57 @@ pub struct Server {
 
 impl Default for Server {
     fn default() -> Self {
-        Self { uds_path: PathBuf::from(consts::DEFAULT_UDS_PATH) }
+        Self {
+            uds_path: PathBuf::from(consts::DEFAULT_UDS_PATH),
+        }
     }
 }
 
 #[derive(Deserialize, Serialize, Default)]
+pub struct Overrides {
+    pub host: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, Default)]
 pub struct Config {
-    pub server: Server
+    pub server: Server,
+    #[serde(default, rename = "override")]
+    pub overrides: Overrides,
 }
 
 impl Config {
-    pub fn read() -> Result<Self> {
-        let config_path = env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join(consts::USER_CONFIG_PATH))
-            .unwrap_or_else(|| PathBuf::from(consts::CONFIG_PATH));
+    pub fn read() -> Result<Self, ConfigError> {
+        let mut config_paths = Vec::new();
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+            config_paths.push(home.join(consts::USER_CONFIG_PATH));
+        }
+        config_paths.push(PathBuf::from(consts::CONFIG_PATH));
 
-        let mut config_file = match File::open(&config_path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let global_config_path = PathBuf::from(consts::CONFIG_PATH);
-                match File::open(&global_config_path) {
-                    Ok(file) => file,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        return Ok(Default::default());
-                    }
-                    Err(error) => {
-                        return Err(error).with_context(|| {
-                            format!("Opening configuration file {}", global_config_path.display())
-                        });
-                    }
+        let mut config_file = None;
+        for path in config_paths {
+            match File::open(&path) {
+                Ok(file) => {
+                    config_file = Some(file);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(ConfigError::Open {
+                        path,
+                        source: error,
+                    });
                 }
             }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("Opening configuration file {}", config_path.display())
-                });
-            }
+        }
+        let Some(mut config_file) = config_file else {
+            return Ok(Default::default());
         };
 
         let mut config = String::new();
         config_file
             .read_to_string(&mut config)
-            .context("Reading error")?;
+            .map_err(ConfigError::Read)?;
 
-        Ok(toml::from_str(config.as_str())?)
+        toml::from_str(config.as_str()).map_err(ConfigError::Parse)
     }
 }

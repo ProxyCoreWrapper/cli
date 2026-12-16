@@ -4,13 +4,20 @@ mod commands;
 mod config;
 mod consts;
 mod messages;
+mod users;
 
 use clap::Parser;
 use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let config = config::read().expect("configuration error");
+    let config = match config::read() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("Configuration error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let args = cli::Cli::parse();
 

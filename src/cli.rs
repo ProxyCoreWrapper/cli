@@ -27,8 +27,17 @@ pub enum ConfigsCommands {
     ExportLinks {
         /// Configuration identifier.
         config_id: String,
-        /// Configuration core.
-        core: String,
+        /// Override the host used for exported inbound links.
+        #[arg(long, value_name = "HOST")]
+        host: Option<String>,
+        /// Export links using a configured user record.
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+    },
+    /// Manage config-scoped users and their proxy-core credentials.
+    Users {
+        #[command(subcommand)]
+        action: UsersCommands,
     },
     /// Create or update a configuration.
     Edit {
@@ -41,6 +50,87 @@ pub enum ConfigsCommands {
     Delete {
         /// Configuration identifier.
         config_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UsersCommands {
+    /// List users associated with a configuration.
+    List {
+        /// Configuration identifier.
+        config_id: String,
+    },
+    /// Rename a user in the local database for a configuration.
+    Rename {
+        /// Configuration identifier.
+        config_id: String,
+        /// Current user record name.
+        user_name: String,
+        /// New user record name.
+        new_user_name: String,
+    },
+    /// Add a user and apply its credentials to the selected inbound tags.
+    Add {
+        /// Configuration identifier.
+        config_id: String,
+        /// User record name.
+        user_name: String,
+        /// Inbound tags to associate with this user.
+        #[arg(long = "inbound-tag", required = true, value_name = "TAG")]
+        inbound_tags: Vec<String>,
+        /// Credential ID or username applied to the proxy core.
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Credential password.
+        #[arg(long, value_name = "PASSWORD")]
+        password: Option<String>,
+        /// User flow override.
+        #[arg(long, value_name = "FLOW")]
+        flow: Option<String>,
+        /// Export link email.
+        #[arg(long, value_name = "EMAIL")]
+        email: Option<String>,
+        /// Export link fragment pattern.
+        #[arg(long, value_name = "PATTERN")]
+        fragment_pattern: Option<String>,
+        /// Reality short ID used when exporting links.
+        #[arg(long, value_name = "SHORT_ID")]
+        short_id: Option<String>,
+    },
+    /// Update a user's data and associated inbound tags.
+    Edit {
+        /// Configuration identifier.
+        config_id: String,
+        /// User record name.
+        user_name: String,
+        /// Replace the associated inbound tags.
+        #[arg(long = "inbound-tag", value_name = "TAG", num_args = 1..)]
+        inbound_tags: Option<Vec<String>>,
+        /// Replace the credential ID or username.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Replace the credential password.
+        #[arg(long, value_name = "PASSWORD")]
+        password: Option<String>,
+        /// Replace the user flow.
+        #[arg(long, value_name = "FLOW")]
+        flow: Option<String>,
+        /// Replace the export link email.
+        #[arg(long, value_name = "EMAIL")]
+        email: Option<String>,
+        /// Replace the export link fragment pattern.
+        #[arg(long, value_name = "PATTERN")]
+        fragment_pattern: Option<String>,
+        /// Replace the Reality short ID used when exporting links.
+        #[arg(long, value_name = "SHORT_ID")]
+        short_id: Option<String>,
+    },
+    /// Remove a user and its credentials from the selected inbounds.
+    Delete {
+        /// Configuration identifier.
+        config_id: String,
+        /// User record name.
+        user_name: String,
     },
 }
 

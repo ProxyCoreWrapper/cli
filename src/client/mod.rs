@@ -2,12 +2,18 @@ mod configs;
 mod management;
 pub(crate) mod proto;
 
-use anyhow::{Context, Result};
 use hyper_util::rt::tokio::TokioIo;
 use std::path::Path;
+use thiserror::Error;
 use tokio::net::UnixStream;
 use tonic::transport::{Endpoint, Uri};
 use tower::service_fn;
+
+#[derive(Debug, Error)]
+pub enum ClientError {
+    #[error("server connection error")]
+    Connect(#[source] tonic::transport::Error),
+}
 
 pub struct PCWClient {
     pub configs: configs::Configs,
@@ -15,7 +21,7 @@ pub struct PCWClient {
 }
 
 impl PCWClient {
-    pub async fn connect(uds_path: &'static Path) -> Result<Self> {
+    pub async fn connect(uds_path: &'static Path) -> Result<Self, ClientError> {
         let endpoint = Endpoint::from_static("http://localhost");
         let channel = endpoint
             .connect_with_connector(service_fn(move |_: Uri| async move {
@@ -23,7 +29,7 @@ impl PCWClient {
                 Ok::<_, std::io::Error>(TokioIo::new(stream))
             }))
             .await
-            .context("server connection error")?;
+            .map_err(ClientError::Connect)?;
 
         Ok(Self {
             configs: configs::Configs::new(channel.clone()),
